@@ -20,6 +20,12 @@ jobs:
         run: |
           uv venv --python 3.14 .venv
           uv pip install --python .venv/bin/python pytest-homeassistant-custom-component ruff
+          # Home Assistant ships the versions it is tested with; without them
+          # newer releases of its dependencies get installed and break its
+          # test fixtures.
+          uv pip install --python .venv/bin/python \
+            -c .venv/lib/python3.14/site-packages/homeassistant/package_constraints.txt \
+            pytest-homeassistant-custom-component ruff
       - name: Lint
         run: |
           .venv/bin/ruff check .
