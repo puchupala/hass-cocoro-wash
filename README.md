@@ -96,6 +96,10 @@ seconds otherwise; both can be changed under **Configure**.
 ```sh
 uv venv --python 3.14 .venv
 uv pip install --python .venv/bin/python pytest-homeassistant-custom-component ruff
+# Pin Home Assistant's dependencies to the versions it is tested with.
+uv pip install --python .venv/bin/python \
+  -c .venv/lib/python3.14/site-packages/homeassistant/package_constraints.txt \
+  pytest-homeassistant-custom-component ruff
 .venv/bin/python -m pytest
 .venv/bin/ruff check . && .venv/bin/ruff format --check .
 ```
