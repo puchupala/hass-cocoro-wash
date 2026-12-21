@@ -98,24 +98,50 @@ class DeviceInfo:
 
 
 class _HiddenInputParser(HTMLParser):
-    """Collect the hidden inputs of the Auth0 login form."""
+    """Collect the hidden inputs of each form on an Auth0 login page."""
 
     def __init__(self) -> None:
         super().__init__()
-        self.fields: dict[str, str] = {}
+        #: One ``(is_primary, hidden fields)`` entry per form, in page order.
+        self.forms: list[tuple[bool, dict[str, str]]] = []
+        self._fields: dict[str, str] | None = None
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag != "input":
-            return
         attr = dict(attrs)
-        if attr.get("type") == "hidden" and attr.get("name"):
-            self.fields[attr["name"]] = attr.get("value") or ""
+        if tag == "form":
+            self._fields = {}
+            self.forms.append((attr.get("data-form-primary") == "true", self._fields))
+        elif (
+            tag == "input"
+            and self._fields is not None
+            and attr.get("type") == "hidden"
+            and (name := attr.get("name"))
+        ):
+            self._fields[name] = attr.get("value") or ""
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "form":
+            self._fields = None
 
 
 def _hidden_inputs(page: str) -> dict[str, str]:
+    """Return the hidden inputs of the login form on the page.
+
+    The page also carries one form per social sign-in button ("Continue with
+    Google/Apple"). Their fields must stay out of the request: a ``connection``
+    field makes the login leave for that provider instead of asking for the
+    password. The login form is the one marked as primary; failing that, the
+    first one holding the ``state`` token.
+    """
     parser = _HiddenInputParser()
     parser.feed(page)
-    return parser.fields
+    for is_primary, fields in parser.forms:
+        if is_primary:
+            return fields
+    for _, fields in parser.forms:
+        if "state" in fields:
+            return fields
+    return {}
 
 
 class CocoroWashClient:
@@ -166,12 +192,13 @@ class CocoroWashClient:
             ) as resp:
                 password_url = resp.url
                 page = await resp.text()
-            if not password_url.path.endswith("/login/password"):
+            if password_url.host != AUTH_HOST or not password_url.path.endswith("/login/password"):
                 # Seen when the page demands a security challenge, and for an
                 # ID that is not an email address.
                 raise AuthError(
-                    f"The login page did not accept the COCORO ID (HTTP {resp.status} "
-                    f"at {password_url.path}); it may be asking for a security check"
+                    f"The login page did not accept the COCORO ID (HTTP {resp.status} at "
+                    f"{password_url.host}{password_url.path}); "
+                    "it may be asking for a security check"
                 )
 
             fields = _hidden_inputs(page)

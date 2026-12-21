@@ -28,12 +28,25 @@ PASSWORD = "correct horse"
 STATE = "state-token"
 
 
+def _social_form(provider: str, connection: str) -> str:
+    """A "Continue with ..." form as the real login page has next to the main one."""
+    return (
+        f'<form method="post" data-provider="{provider}" data-form-secondary="true">'
+        f'<input type="hidden" name="state" value="{STATE}"/>'
+        f'<input type="hidden" name="connection" value="{connection}"/>'
+        '<button type="submit">Continue</button></form>'
+    )
+
+
+SOCIAL_FORMS = _social_form("google", "google-oauth2") + _social_form("apple", "apple")
+
+
 def _form(extra: str = "") -> web.Response:
     page = (
         '<html><body><form method="POST" data-form-primary="true">'
         f'<input type="hidden" name="state" value="{STATE}"/>'
         '<input type="email" name="username" value=""/>'
-        f"{extra}</form></body></html>"
+        f"{extra}</form>{SOCIAL_FORMS}</body></html>"
     )
     return web.Response(text=page, content_type="text/html")
 
@@ -53,6 +66,7 @@ class FakeService:
                 web.get("/authorize", self.authorize),
                 web.get("/u/login/identifier", self.page),
                 web.post("/u/login/identifier", self.identifier),
+                web.get("/social", self.social),
                 web.get("/u/login/password", self.page),
                 web.post("/u/login/password", self.password),
                 web.get("/v1/cocoro-wash/login/callback/cocoromembers", self.callback),
@@ -78,7 +92,15 @@ class FakeService:
         # The real page answers non-browser clients with a security challenge.
         if "Mozilla" not in request.headers.get("User-Agent", "") or form.get("state") != STATE:
             return web.Response(status=400, text="challenge", content_type="text/html")
+        # A "connection" field means one of the social sign-in buttons was used.
+        if "connection" in form:
+            raise web.HTTPFound("/social")
         raise web.HTTPFound(f"/u/login/password?state={STATE}")
+
+    async def social(self, request: web.Request) -> web.Response:
+        return web.Response(
+            text="<html>Sign in with another account</html>", content_type="text/html"
+        )
 
     async def password(self, request: web.Request) -> web.Response:
         form = await request.post()
@@ -218,6 +240,39 @@ async def test_challenge_on_identifier_step_is_not_a_credential_error(
     with pytest.raises(AuthError) as err:
         await client.login()
     assert not isinstance(err.value, InvalidCredentialsError)
+
+
+def test_hidden_inputs_come_from_the_login_form_only() -> None:
+    main = (
+        '<form method="POST"{marker}>'
+        '<input type="hidden" name="state" value="main"/>'
+        '<input type="hidden" name="js-available" value="false"/>'
+        '<input type="text" name="username" value="someone"/></form>'
+    )
+
+    # The form marked as primary wins, wherever it is on the page.
+    page = SOCIAL_FORMS + main.format(marker=' data-form-primary="true"')
+    assert api._hidden_inputs(page) == {"state": "main", "js-available": "false"}
+
+    # Without a marker, the first form holding a state token is used.
+    page = "<form><input type='hidden' name='q' value='x'/></form>" + main.format(marker="")
+    assert api._hidden_inputs(page + SOCIAL_FORMS) == {"state": "main", "js-available": "false"}
+
+    # No form to submit: hidden inputs outside a form are not picked up.
+    assert api._hidden_inputs('<input type="hidden" name="state" value="stray"/>') == {}
+
+
+async def test_social_sign_in_page_is_not_a_credential_error(
+    service: FakeService, session: aiohttp.ClientSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # If the social forms' fields are sent along, the flow leaves for the provider.
+    monkeypatch.setattr(api, "_hidden_inputs", lambda page: {"state": STATE, "connection": "apple"})
+    client = CocoroWashClient(session, EMAIL, PASSWORD)
+
+    with pytest.raises(AuthError, match=r"at 127\.0\.0\.1/social") as err:
+        await client.login()
+    assert not isinstance(err.value, InvalidCredentialsError)
+    assert service.logins == 0
 
 
 async def test_expired_session_signs_in_again(
